@@ -1,0 +1,52 @@
+# 依赖
+node_modules/
+package-lock.json
+
+# 构建输出
+dist/
+client/dist/
+*.build.js
+
+# 日志和临时文件
+logs/
+*.log
+_server.log
+_server_err.log
+_build_*
+_task_*
+_diag.*
+_check.*
+
+# 上传文件（云端存储）
+uploads/
+
+# 数据库（本地开发）
+server/*.db
+server/*.db-journal
+*.sqlite
+*.sqlite3
+
+# 环境变量
+.env
+.env.local
+.env.production
+
+# Cloudflare 本地状态
+.wrangler/state/
+.dev.vars
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 测试/诊断脚本
+_test-*.js
+_launch-and-test.js
+diag-full.cjs
+diag.cjs

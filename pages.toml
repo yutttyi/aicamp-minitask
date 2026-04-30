@@ -1,0 +1,21 @@
+# Cloudflare Pages 构建配置（前端静态托管）
+# 部署后自动生效
+
+[build]
+command = "npm run build"
+publish = "dist"
+
+# 环境变量（在 Dashboard 中配置，或通过 wrangler pages secret put）
+# VITE_API_BASE_URL=https://your-worker-name.workers.dev/api
+
+[[redirects]]
+from = "/api/*"
+to = "https://aicamp-minitask.workers.dev/api/:splat"
+status = 200
+force = true
+
+# SPA fallback - 所有非文件请求返回 index.html
+[[redirects]]
+from = "/*"
+to = "/index.html"
+status = 200

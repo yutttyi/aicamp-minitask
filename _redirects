@@ -1,0 +1,2 @@
+/* / => /index.html  200 */
+/api/* https://aicamp-minitask.workers.dev/api/:splat 200
