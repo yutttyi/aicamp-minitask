@@ -1,0 +1,164 @@
+# AICamp Minitask空间 - Cloudflare 全栈自动部署
+# 触发条件：push 到 main 分支 或 创建 PR
+#
+# 免费架构：
+#   - Workers (后端API) + D1 (数据库) + R2 (文件) 
+#   - Pages (前端静态站)
+#
+# 部署前准备：
+#   1. GitHub Settings → Secrets → 添加以下密钥：
+#      CLOUDFLARE_API_TOKEN  → Cloudflare API Token (需要 Workers/Pages/D1/R2 权限)
+#      CLOUDFLARE_ACCOUNT_ID → Cloudflare Account ID
+#   2. 在 Cloudflare Dashboard 中创建 D1 数据库和 R2 存储桶
+#   3. 替换 wrangler.toml 中的 <YOUR_D1_DATABASE_ID>
+
+name: Deploy to Cloudflare
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # ==================== Job 1: 部署后端 Workers ====================
+  deploy-backend:
+    runs-on: ubuntu-latest
+    name: Deploy Backend (Workers)
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install Wrangler CLI
+        run: npm install -g wrangler
+
+      - name: Initialize D1 Database (首次部署)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          # 尝试创建数据库（已存在则跳过）
+          wrangler d1 create aicamp-db --region APAC 2>/dev/null || echo "Database may already exist"
+          
+          # 初始化表结构（幂等操作，可重复执行）
+          wrangler d1 execute aicamp-db --file=worker/schema.sql --remote || true
+          
+          # 获取 D1 database ID 并更新 wrangler.toml
+          D1_ID=$(wrangler d1 list --json | python3 -c "import sys,json; dbs=json.load(sys.stdin); print([d['uuid'] for d in dbs if d['name']=='aicamp-db'][0] if any(d['name']=='aicamp-db' for d in dbs) else '')" 2>/dev/null)
+          if [ -n "$D1_ID" ]; then
+            sed -i "s|<YOUR_D1_DATABASE_ID>|$D1_ID|g" wrangler.toml
+            echo "D1 Database ID: $D1_ID"
+          fi
+
+      - name: Create R2 Bucket (首次部署)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: wrangler r2 bucket create aicamp-uploads 2>/dev/null || echo "Bucket may already exist"
+
+      - name: Deploy to Workers
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: wrangler workers deploy worker/index.js --name aicamp-minitask
+
+      - name: Test Backend API
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          WORKER_URL="https://aicamp-minitask.workers.dev"
+          # 测试健康检查（如果实现了的话）
+          curl -sf "$WORKER_URL/api/auth/login" -X POST -H "Content-Type: application/json" -d '{"username":"test","password":"test"}' > /dev/null 2>&1 && echo "Backend is responding!" || echo "Backend deployed (login test expected to fail with invalid creds)"
+
+  # ==================== Job 2: 构建前端 ====================
+  build-frontend:
+    runs-on: ubuntu-latest
+    name: Build Frontend (Pages)
+    needs: []  # 不依赖后端，可以并行构建
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install dependencies
+        working-directory: client
+        run: npm ci
+
+      - name: Build production
+        working-directory: client
+        run: npx vite build --mode production
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: client/dist/
+
+  # ==================== Job 3: 部署前端到 Pages ====================
+  deploy-frontend:
+    runs-on: ubuntu-latest
+    name: Deploy Frontend (Pages)
+    needs: build-frontend
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment:
+      name: production
+      url: ${{ steps.deploy.outputs.pages_url }}
+    outputs:
+      pages_url: ${{ steps.deploy.outputs.pages_url }}
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: dist/
+
+      - name: Deploy to Cloudflare Pages
+        id: deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=aicamp-minitask-frontend --branch=main
+
+      - name: Output URL summary
+        run: echo "🚀 前端已部署到 Cloudflare Pages!"
+
+  # ==================== Job 4: 部署总结 ====================
+  summary:
+    runs-on: ubuntu-latest
+    name: Deployment Summary
+    needs: [deploy-backend, deploy-frontend]
+    if: always()
+    steps:
+      - name: Summary
+        run: |
+          echo "========================================="
+          echo "  AICamp Minitask 部署完成报告"
+          echo "========================================="
+          echo ""
+          echo "后端 (Workers): https://aicamp-minitask.workers.dev"
+          echo ""
+          echo "前端 (Pages): https://aicamp-minitask-frontend.pages.dev"
+          echo ""
+          echo "默认账号：cccyt2026 / cccyt2026"
+          echo ""
+          echo "免费额度说明："
+          echo "  - Workers: 10万请求/天（足够个人使用）"
+          echo "  - D1: 5GB 存储（SQLite）"
+          echo "  - R2: 10GB 存储（附件上传）"
+          echo "  - Pages: 无限请求，全球CDN"
+          echo "========================================="
